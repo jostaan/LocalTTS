@@ -301,35 +301,34 @@ class TtsPlaybackService : Service() {
                     sentence = sentence
                 )
 
-                synchronized(TtsEngineManager.lock) {
-                    tts.generateWithCallback(sentence, safeSid, currentSpeed) { samples ->
+                val audio = synchronized(TtsEngineManager.lock) {
+                    tts.generate(sentence, safeSid, currentSpeed)
+                }
+
+                if (stopRequested.get() || playbackGeneration.get() != myGen) break
+                if (isPaused.get()) continue
+                if (interruptSentence.get()) continue
+
+                val samples = audio.samples
+                if (samples.isNotEmpty()) {
+                    val pcm16 = ShortArray(samples.size) { i ->
+                        (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                    }
+                    var offset = 0
+                    val sliceSize = 2048
+                    while (offset < pcm16.size) {
                         if (stopRequested.get() || interruptSentence.get() || isPaused.get() || playbackGeneration.get() != myGen) {
-                            0
-                        } else {
-                            val pcm16 = ShortArray(samples.size) { i ->
-                                (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                            }
-                            var offset = 0
-                            var continueGen = 1
-                            while (offset < pcm16.size) {
-                                if (stopRequested.get() || interruptSentence.get() || isPaused.get() || playbackGeneration.get() != myGen) {
-                                    continueGen = 0
-                                    break
-                                }
-                                val written = track.write(
-                                    pcm16,
-                                    offset,
-                                    pcm16.size - offset,
-                                    AudioTrack.WRITE_BLOCKING
-                                )
-                                if (written <= 0) {
-                                    continueGen = 0
-                                    break
-                                }
-                                offset += written
-                            }
-                            continueGen
+                            break
                         }
+                        val count = minOf(sliceSize, pcm16.size - offset)
+                        val written = track.write(
+                            pcm16,
+                            offset,
+                            count,
+                            AudioTrack.WRITE_BLOCKING
+                        )
+                        if (written <= 0) break
+                        offset += written
                     }
                 }
 

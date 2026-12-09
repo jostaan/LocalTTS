@@ -119,21 +119,20 @@ class LocalTtsService : TextToSpeechService() {
             val sentences = SmartSentenceSplitter.split(request.charSequenceText?.toString().orEmpty())
             for (sentence in sentences) {
                 if (stopped.get()) return
-                synchronized(TtsEngineManager.lock) {
-                    tts.generateWithCallback(sentence, safeSid, speed) { samples ->
-                        if (stopped.get()) return@generateWithCallback 0
-                        val pcm = samples.toPcm16Le()
-                        var off = 0
-                        while (off < pcm.size) {
-                            val n = minOf(maxBuf, pcm.size - off)
-                            if (callback.audioAvailable(pcm, off, n) != TextToSpeech.SUCCESS) {
-                                stopped.set(true)
-                                return@generateWithCallback 0
-                            }
-                            off += n
-                        }
-                        1
+                val audio = synchronized(TtsEngineManager.lock) {
+                    tts.generate(sentence, safeSid, speed)
+                }
+                if (stopped.get()) return
+                val pcm = audio.samples.toPcm16Le()
+                var off = 0
+                while (off < pcm.size) {
+                    if (stopped.get()) return
+                    val n = minOf(maxBuf, pcm.size - off)
+                    if (callback.audioAvailable(pcm, off, n) != TextToSpeech.SUCCESS) {
+                        stopped.set(true)
+                        return
                     }
+                    off += n
                 }
             }
             if (!stopped.get()) callback.done()

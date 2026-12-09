@@ -1,9 +1,10 @@
-# Keep JNI / native bridge classes and callbacks for sherpa-onnx
+# Keep JNI / native bridge classes for sherpa-onnx
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -keepclassmembers class com.k2fsa.sherpa.onnx.** { *; }
 
-# Keep Kotlin Function1 callback signatures used by OfflineTts.generateWithCallback
--keep class kotlin.jvm.functions.Function1 { *; }
+# Keep MediaSessionCompat & MediaStyle Binder/Parcelable classes for background notification
+-keep class android.support.v4.media.** { *; }
+-keep class androidx.media.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
 # Keep Room entities & DAOs

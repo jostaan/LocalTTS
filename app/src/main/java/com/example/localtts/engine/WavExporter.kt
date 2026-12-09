@@ -37,6 +37,7 @@ object WavExporter {
 
         val outFile = File(shareDir, "localtts_${System.currentTimeMillis()}.wav")
         val sampleRate = tts.sampleRate()
+        val safeSid = speakerId.coerceIn(0, (tts.numSpeakers() - 1).coerceAtLeast(0))
         var totalPcmBytes = 0L
 
         FileOutputStream(outFile).use { fos ->
@@ -46,14 +47,12 @@ object WavExporter {
             sentences.forEachIndexed { index, sentence ->
                 coroutineContext.ensureActive()
                 onProgress(index + 1, sentences.size)
-                synchronized(TtsEngineManager.lock) {
-                    tts.generateWithCallback(sentence, speakerId, speed) { samples ->
-                        val pcm = samples.toPcm16Le()
-                        fos.write(pcm)
-                        totalPcmBytes += pcm.size
-                        1
-                    }
+                val audio = synchronized(TtsEngineManager.lock) {
+                    tts.generate(sentence, safeSid, speed)
                 }
+                val pcm = audio.samples.toPcm16Le()
+                fos.write(pcm)
+                totalPcmBytes += pcm.size
             }
             fos.flush()
         }
