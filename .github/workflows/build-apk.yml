@@ -15,6 +15,24 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Phiên bản workflow và cấu trúc repo
+        run: |
+          echo "workflow v3"
+          find . -maxdepth 3 -not -path './.git/*' -not -path './.git' | sort | head -n 80
+
+      # Tự tìm thư mục chứa settings.gradle(.kts), dù dự án nằm ở gốc repo hay trong thư mục con (vd. LocalTts/)
+      - name: Xác định thư mục dự án Gradle
+        run: |
+          f=$(find . -maxdepth 3 -name 'settings.gradle*' -not -path './.git/*' | head -n 1)
+          if [ -z "$f" ]; then
+            echo "::error::Không tìm thấy settings.gradle.kts trong repo. Hãy đẩy đủ file dự án (settings.gradle.kts, build.gradle.kts, app/...) lên GitHub."
+            find . -maxdepth 2 -not -path './.git*' | head -n 50
+            exit 1
+          fi
+          dir=$(dirname "$f")
+          echo "Thư mục dự án: $dir"
+          echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -24,17 +42,19 @@ jobs:
         id: aar-cache
         uses: actions/cache@v4
         with:
-          path: app/libs/sherpa-onnx-${{ env.SHERPA_VERSION }}.aar
+          path: ${{ env.PROJECT_DIR }}/app/libs/sherpa-onnx-${{ env.SHERPA_VERSION }}.aar
           key: sherpa-aar-${{ env.SHERPA_VERSION }}
 
       - name: Tải sherpa-onnx AAR (Hugging Face chính thức của k2-fsa)
         if: steps.aar-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           mkdir -p app/libs
           curl -fL --retry 3 -o "app/libs/sherpa-onnx-${SHERPA_VERSION}.aar" \
             "https://huggingface.co/csukuangfj/sherpa-onnx-libs/resolve/main/android/aar/sherpa-onnx-${SHERPA_VERSION}.aar"
 
       - name: Kiểm tra AAR
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           ls -lh app/libs
           unzip -tq "app/libs/sherpa-onnx-${SHERPA_VERSION}.aar"
@@ -42,12 +62,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+          build-root-directory: ${{ env.PROJECT_DIR }}
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        working-directory: ${{ env.PROJECT_DIR }}
+        # Không dùng --stacktrace để log ngắn; lỗi thật nằm ở dòng "What went wrong" bên dưới
+        run: gradle :app:assembleDebug --console=plain
 
       - uses: actions/upload-artifact@v4
         with:
           name: LocalTts-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
