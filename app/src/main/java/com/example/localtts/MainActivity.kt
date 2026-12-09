@@ -15,12 +15,17 @@ import androidx.activity.viewModels
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.localtts.engine.SystemTtsHelper
 import com.example.localtts.ui.LocalTtsApp
 import com.example.localtts.ui.theme.LocalTtsTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: TtsStudioViewModel by viewModels()
@@ -34,6 +39,8 @@ class MainActivity : ComponentActivity() {
             LocalTtsTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
+                val uiScope = rememberCoroutineScope()
+                var hasPromptedNotification by rememberSaveable { mutableStateOf(false) }
 
                 val pickDirLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocumentTree()
@@ -63,8 +70,18 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     viewModel.effects.collect { effect ->
                         when (effect) {
-                            is OneShotEffect.ShareWavIntent -> startActivity(effect.intent)
-                            is OneShotEffect.LaunchSaveWavDocument -> createWavLauncher.launch(effect.suggestedFileName)
+                            is OneShotEffect.ShareWavIntent -> {
+                                runCatching { startActivity(effect.intent) }
+                                    .onFailure {
+                                        snackbarHostState.showSnackbar("Không tìm thấy ứng dụng hỗ trợ chia sẻ tệp WAV")
+                                    }
+                            }
+                            is OneShotEffect.LaunchSaveWavDocument -> {
+                                runCatching { createWavLauncher.launch(effect.suggestedFileName) }
+                                    .onFailure {
+                                        snackbarHostState.showSnackbar("Thiết bị không hỗ trợ trình chọn tệp để lưu WAV")
+                                    }
+                            }
                             is OneShotEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
                         }
                     }
@@ -79,11 +96,13 @@ class MainActivity : ComponentActivity() {
                     onSpeedChange = viewModel::updateSpeed,
                     onStartOrTogglePlayback = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !hasPromptedNotification &&
                             ContextCompat.checkSelfPermission(
                                 this,
                                 Manifest.permission.POST_NOTIFICATIONS
                             ) != PackageManager.PERMISSION_GRANTED
                         ) {
+                            hasPromptedNotification = true
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
                             viewModel.startOrTogglePlayback()
@@ -102,8 +121,22 @@ class MainActivity : ComponentActivity() {
                     onDownloadUrl = { viewModel.downloadFromUrl() },
                     onDownloadPreset = viewModel::downloadPreset,
                     onCancelInstall = viewModel::cancelDownload,
-                    onPickFolder = { pickDirLauncher.launch(null) },
-                    onPickArchive = { pickArchiveLauncher.launch(arrayOf("*/*")) },
+                    onPickFolder = {
+                        runCatching { pickDirLauncher.launch(null) }
+                            .onFailure {
+                                uiScope.launch {
+                                    snackbarHostState.showSnackbar("Thiết bị không hỗ trợ chọn thư mục (SAF)")
+                                }
+                            }
+                    },
+                    onPickArchive = {
+                        runCatching { pickArchiveLauncher.launch(arrayOf("*/*")) }
+                            .onFailure {
+                                uiScope.launch {
+                                    snackbarHostState.showSnackbar("Thiết bị không hỗ trợ trình chọn tệp nén")
+                                }
+                            }
+                    },
                     onHistoryQueryChange = viewModel::updateHistoryQuery,
                     onTogglePinnedFilter = viewModel::toggleHistoryPinnedFilter,
                     onLoadHistory = viewModel::loadHistoryItem,

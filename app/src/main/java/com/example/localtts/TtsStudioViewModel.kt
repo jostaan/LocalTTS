@@ -58,6 +58,7 @@ sealed interface OneShotEffect {
 private data class UiLocalInputs(
     val selectedTab: StudioTab = StudioTab.STUDIO,
     val editorText: String = "",
+    val sentenceCount: Int = 0,
     val urlInput: String = "",
     val historyQuery: String = "",
     val historyPinnedOnly: Boolean = false,
@@ -91,14 +92,20 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     private val prefs = PreferencesStore(appContext)
     private val installer = ModelPackageInstaller(appContext)
 
+    private val defaultPreviewText = appContext.getString(R.string.preview_default_text)
     private val localInputs = MutableStateFlow(
-        UiLocalInputs(editorText = appContext.getString(R.string.preview_default_text))
+        UiLocalInputs(
+            editorText = defaultPreviewText,
+            sentenceCount = SmartSentenceSplitter.split(defaultPreviewText).size
+        )
     )
     private val _effects = MutableSharedFlow<OneShotEffect>(extraBufferCapacity = 8)
     val effects: SharedFlow<OneShotEffect> = _effects.asSharedFlow()
 
     private var installJob: Job? = null
     private var pendingWavFileForSave: File? = null
+    private var cachedSpeakerProfileId: String? = null
+    private var cachedSpeakerLabels: Map<Int, String> = emptyMap()
 
     val uiState: StateFlow<StudioUiState> = combine(
         localInputs,
@@ -128,10 +135,16 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
             matchesPin && matchesQuery
         }
 
+        val activeId = engine.activeProfile?.id
+        if (activeId != cachedSpeakerProfileId) {
+            cachedSpeakerProfileId = activeId
+            cachedSpeakerLabels = TtsEngineManager.parseSpeakerMap(engine.activeProfile)
+        }
+
         StudioUiState(
             selectedTab = inputs.selectedTab,
             editorText = inputs.editorText,
-            sentenceCount = SmartSentenceSplitter.split(inputs.editorText).size,
+            sentenceCount = inputs.sentenceCount,
             urlInput = inputs.urlInput,
             historyQuery = inputs.historyQuery,
             historyPinnedOnly = inputs.historyPinnedOnly,
@@ -139,7 +152,7 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
             settings = settings,
             engineState = engine,
             installedModels = models,
-            speakerLabels = TtsEngineManager.parseSpeakerMap(engine.activeProfile),
+            speakerLabels = cachedSpeakerLabels,
             installState = install,
             playbackState = playback,
             historyItems = filteredHistory,
@@ -162,9 +175,9 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshSystemDefaultStatus() {
         viewModelScope.launch {
-            val isDefault = withContext(Dispatchers.IO) {
+            val isDefault = runCatching {
                 SystemTtsHelper.isLocalTtsDefaultEngine(appContext)
-            }
+            }.getOrDefault(false)
             localInputs.update { it.copy(isSystemDefaultTts = isDefault) }
         }
     }
@@ -174,7 +187,8 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateEditorText(text: String) {
-        localInputs.update { it.copy(editorText = text) }
+        val count = SmartSentenceSplitter.split(text).size
+        localInputs.update { it.copy(editorText = text, sentenceCount = count) }
     }
 
     fun updateUrlInput(url: String) {
@@ -225,8 +239,14 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
         if (uiState.value.playbackState.isActive) {
             PlaybackController.stop(appContext)
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            TtsEngineManager.activateProfile(appContext, profile)
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                TtsEngineManager.activateProfile(appContext, profile)
+            }
+            if (loaded == null) {
+                val err = TtsEngineManager.state.value.lastError ?: "Không thể nạp mô hình ${profile.displayName}"
+                _effects.emit(OneShotEffect.ShowMessage(err))
+            }
         }
     }
 
@@ -298,10 +318,12 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     fun handleIncomingSharedText(sharedText: String) {
         val clean = sharedText.trim()
         if (clean.isEmpty()) return
+        val count = SmartSentenceSplitter.split(clean).size
         localInputs.update {
             it.copy(
                 selectedTab = StudioTab.STUDIO,
-                editorText = clean
+                editorText = clean,
+                sentenceCount = count
             )
         }
         _effects.tryEmit(OneShotEffect.ShowMessage(appContext.getString(R.string.message_shared_text_loaded)))
@@ -451,10 +473,12 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun applyQuickPhrase(phrase: QuickPhrase, playImmediately: Boolean = false) {
+        val count = SmartSentenceSplitter.split(phrase.text).size
         localInputs.update {
             it.copy(
                 selectedTab = StudioTab.STUDIO,
-                editorText = phrase.text
+                editorText = phrase.text,
+                sentenceCount = count
             )
         }
         if (playImmediately) {
@@ -463,10 +487,12 @@ class TtsStudioViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun loadHistoryItem(item: ReadingHistoryItem, playImmediately: Boolean = false) {
+        val count = SmartSentenceSplitter.split(item.text).size
         localInputs.update {
             it.copy(
                 selectedTab = StudioTab.STUDIO,
-                editorText = item.text
+                editorText = item.text,
+                sentenceCount = count
             )
         }
         if (playImmediately) {

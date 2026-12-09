@@ -133,16 +133,23 @@ class ModelPackageInstaller(context: Context) {
             var count = 0
             _installState.value = ModelInstallState.Downloading("$label (0 tệp)", null, 0L, -1L)
 
-            val root = findDirWithMatch(src, 0) { it.isFile && it.name == "tokens.txt" }
-                ?: error("Không tìm thấy tokens.txt trong thư mục đã chọn")
+            val root = findDirWithMatch(src, 0) {
+                it.isFile && it.name?.endsWith(".onnx", true) == true
+            } ?: error("Không tìm thấy tệp *.onnx trong thư mục đã chọn")
+
             val onnx = pickDocument(src, root) { it.isFile && it.name?.endsWith(".onnx", true) == true }
                 ?: error("Không tìm thấy tệp *.onnx trong thư mục đã chọn")
+            val tokensDoc = pickDocument(src, root) { it.isFile && it.name == "tokens.txt" }
+            val jsonDoc = pickDocument(src, root) {
+                it.isFile && (it.name?.endsWith(".onnx.json", true) == true || it.name == "config.json")
+            }
+            if (tokensDoc == null && jsonDoc == null) {
+                error("Thư mục thiếu tokens.txt hoặc tệp cấu hình *.onnx.json")
+            }
+
             val espeak = pickDocument(src, root) { it.isDirectory && it.name == "espeak-ng-data" }
             val lexicon = pickDocument(src, root) {
                 it.isFile && it.name?.startsWith("lexicon", true) == true && it.name?.endsWith(".txt", true) == true
-            }
-            if (espeak == null && lexicon == null) {
-                error("Thư mục thiếu espeak-ng-data/ hoặc tệp lexicon*.txt")
             }
 
             suspend fun copyDoc(doc: DocumentFile, outFile: File) {
@@ -163,9 +170,8 @@ class ModelPackageInstaller(context: Context) {
                 }
             }
 
-            val tokensDoc = root.listFiles().first { it.isFile && it.name == "tokens.txt" }
             copyDoc(onnx, File(stagingDir, onnx.name!!))
-            copyDoc(tokensDoc, File(stagingDir, "tokens.txt"))
+            tokensDoc?.let { copyDoc(it, File(stagingDir, "tokens.txt")) }
             espeak?.let { copyDocDir(it, File(stagingDir, "espeak-ng-data")) }
             lexicon?.let { copyDoc(it, File(stagingDir, it.name!!)) }
 
@@ -233,7 +239,14 @@ class ModelPackageInstaller(context: Context) {
             sourceDir.copyRecursively(finalDir, overwrite = true)
         }
 
-        val profile = TtsEngineManager.inspectAndVerifyDirectory(
+        // Convert raw Piper (.onnx + .onnx.json) to sherpa-onnx format if tokens.txt/metadata are missing
+        PiperToSherpaConverter.convertIfNeeded(finalDir)
+
+        // Ensure espeak-ng-data/ or lexicon*.txt exists; fetch shared espeak-ng-data automatically for raw Piper models
+        ensureEspeakOrLexiconPresent(finalDir)
+
+        val profile = TtsEngineManager.inspectVerifyAndActivate(
+            context = appContext,
             dir = finalDir,
             modelId = modelId,
             displayName = displayName,
@@ -242,10 +255,67 @@ class ModelPackageInstaller(context: Context) {
 
         AppDatabase.get(appContext).modelProfileDao().upsert(profile)
         PreferencesStore(appContext).setActiveModel(profile.id, 0)
-        TtsEngineManager.activateProfile(appContext, profile)
 
         _installState.value = ModelInstallState.Completed(profile)
         return profile
+    }
+
+    private suspend fun ensureEspeakOrLexiconPresent(targetDir: File) {
+        val hasEspeak = targetDir.walkTopDown().any { it.isDirectory && it.name == "espeak-ng-data" }
+        val hasLexicon = targetDir.walkTopDown().any {
+            it.isFile && it.name.startsWith("lexicon", true) && it.extension.equals("txt", true)
+        }
+        if (hasEspeak || hasLexicon) return
+
+        val onnxParent = targetDir.walkTopDown()
+            .firstOrNull { it.isFile && it.extension.equals("onnx", true) }
+            ?.parentFile ?: targetDir
+        val destEspeak = File(onnxParent, "espeak-ng-data")
+
+        val sharedRoot = File(appContext.filesDir, "shared_espeak")
+        val cachedEspeak = File(sharedRoot, "espeak-ng-data")
+        if (cachedEspeak.isDirectory && File(cachedEspeak, "phontab").isFile) {
+            cachedEspeak.copyRecursively(destEspeak, overwrite = true)
+            return
+        }
+
+        // Reuse espeak-ng-data from any already-installed model if present
+        val existingEspeak = TtsEngineManager.modelsRootDir(appContext).walkTopDown()
+            .firstOrNull {
+                it.isDirectory &&
+                    it.name == "espeak-ng-data" &&
+                    !it.absolutePath.startsWith(targetDir.absolutePath) &&
+                    File(it, "phontab").isFile
+            }
+        if (existingEspeak != null) {
+            existingEspeak.copyRecursively(cachedEspeak, overwrite = true)
+            existingEspeak.copyRecursively(destEspeak, overwrite = true)
+            return
+        }
+
+        // Download official sherpa-onnx espeak-ng-data bundle (~4 MB)
+        val tmpArchive = File(appContext.cacheDir, "espeak-ng-data.tar.bz2")
+        try {
+            downloadSingleFile(
+                url = ESPEAK_DATA_URL,
+                outFile = tmpArchive,
+                label = "Dữ liệu phát âm eSpeak-ng",
+                accumulatedBefore = 0L,
+                grandTotalBytes = -1L
+            )
+            _installState.value = ModelInstallState.Extracting("Dữ liệu phát âm eSpeak-ng")
+            sharedRoot.deleteRecursively()
+            sharedRoot.mkdirs()
+            tmpArchive.inputStream().use { input ->
+                ArchiveExtractor.extract(input, "espeak-ng-data.tar.bz2", sharedRoot)
+            }
+            val extracted = sharedRoot.walkTopDown().firstOrNull {
+                it.isDirectory && it.name == "espeak-ng-data"
+            } ?: error("Không tìm thấy espeak-ng-data sau khi giải nén")
+            extracted.copyRecursively(destEspeak, overwrite = true)
+        } finally {
+            tmpArchive.delete()
+        }
     }
 
     private suspend fun downloadSingleFile(
@@ -323,4 +393,9 @@ class ModelPackageInstaller(context: Context) {
         match: (DocumentFile) -> Boolean
     ): DocumentFile? =
         root.listFiles().firstOrNull(match) ?: findDirWithMatch(src, 0, match)?.listFiles()?.firstOrNull(match)
+
+    companion object {
+        private const val ESPEAK_DATA_URL =
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.tar.bz2"
+    }
 }

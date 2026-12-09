@@ -187,6 +187,19 @@ fun VoicesScreen(
                     }
                 }
             }
+        } else if (uiState.engineState.lastError != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer
+            ) {
+                Text(
+                    text = stringResource(R.string.status_error, uiState.engineState.lastError),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
         }
 
         // 2. Installed Models Section
@@ -254,13 +267,16 @@ fun VoicesScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val sizeMb = profile.sizeBytes / (1024.0 * 1024.0)
-                                    val engineTags = buildList {
+                                    val metaParts = buildList {
+                                        add("${profile.speakerCount} giọng")
+                                        add("${profile.sampleRate} Hz")
+                                        add("${String.format(Locale.US, "%.1f", sizeMb)} MB")
                                         if (profile.hasEspeakData) add("eSpeak")
                                         if (profile.lexiconFileName != null) add("Lexicon")
                                         if (profile.ruleFstNames.isNotBlank()) add("FST")
-                                    }.joinToString(" • ")
+                                    }
                                     Text(
-                                        text = "${profile.speakerCount} giọng • ${profile.sampleRate} Hz • ${String.format(Locale.US, "%.1f", sizeMb)} MB • $engineTags",
+                                        text = metaParts.joinToString(" • "),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

@@ -91,11 +91,48 @@ object TtsEngineManager {
         }
     }
 
+    /**
+     * Inspects an extracted model directory, instantiates [OfflineTts] ONCE, and keeps that
+     * instance loaded as the active engine so we don't double-allocate ONNX weights in native RAM.
+     */
+    fun inspectVerifyAndActivate(
+        context: Context,
+        dir: File,
+        modelId: String,
+        displayName: String,
+        sourceUrl: String
+    ): ModelProfile = synchronized(lock) {
+        val profile = buildAndLoadProfileLocked(
+            dir = dir,
+            modelId = modelId,
+            displayName = displayName,
+            sourceUrl = sourceUrl,
+            keepLoaded = true
+        )
+        profile
+    }
+
     fun inspectAndVerifyDirectory(
         dir: File,
         modelId: String,
         displayName: String,
         sourceUrl: String
+    ): ModelProfile = synchronized(lock) {
+        buildAndLoadProfileLocked(
+            dir = dir,
+            modelId = modelId,
+            displayName = displayName,
+            sourceUrl = sourceUrl,
+            keepLoaded = false
+        )
+    }
+
+    private fun buildAndLoadProfileLocked(
+        dir: File,
+        modelId: String,
+        displayName: String,
+        sourceUrl: String,
+        keepLoaded: Boolean
     ): ModelProfile {
         val files = dir.walkTopDown().filter { it.isFile }.toList()
         val onnxFile = files.firstOrNull { it.extension.equals("onnx", ignoreCase = true) }
@@ -116,7 +153,6 @@ object TtsEngineManager {
             .filter { it.extension.equals("fst", ignoreCase = true) }
             .sortedBy { it.name }
 
-        // Normalize into dir root references via relative paths
         val basePath = dir.absolutePath.trimEnd('/') + "/"
         val onnxRel = onnxFile.absolutePath.removePrefix(basePath)
         val tokensRel = tokensFile.absolutePath.removePrefix(basePath)
@@ -124,13 +160,11 @@ object TtsEngineManager {
         val lexiconRel = lexiconFile?.absolutePath?.removePrefix(basePath)
         val fstRels = ruleFsts.joinToString(",") { it.absolutePath.removePrefix(basePath) }
 
-        // Parse optional Piper JSON config for speaker names & metadata
         val jsonConfigFile = files.firstOrNull {
             it.name == "${onnxFile.name}.json" || it.name == "config.json"
         }
         val speakerLabels = parseSpeakerLabels(jsonConfigFile)
 
-        // Ensure tokens.txt is directly accessible if onnx/tokens were nested inside a subfolder
         val vitsConfig = OfflineTtsVitsModelConfig(
             model = File(dir, onnxRel).absolutePath,
             lexicon = lexiconRel?.let { File(dir, it).absolutePath }.orEmpty(),
@@ -147,25 +181,27 @@ object TtsEngineManager {
             ruleFsts = ruleFsts.joinToString(",") { it.absolutePath }
         )
 
-        var probe: OfflineTts? = null
+        if (keepLoaded) {
+            releaseInternal()
+        }
+
+        var instance: OfflineTts? = null
         val sampleRate: Int
         val speakerCount: Int
         try {
-            probe = OfflineTts(config = ttsConfig)
-            sampleRate = probe.sampleRate()
-            speakerCount = probe.numSpeakers().coerceAtLeast(1)
+            instance = OfflineTts(config = ttsConfig)
+            sampleRate = instance.sampleRate()
+            speakerCount = instance.numSpeakers().coerceAtLeast(1)
         } catch (t: Throwable) {
+            runCatching { instance?.release() }
             throw IllegalStateException(
-                "Không thể khởi tạo sherpa-onnx (model cần có metadata nhúng cho sherpa-onnx): ${t.message ?: t.javaClass.simpleName}",
+                "Không thể khởi tạo sherpa-onnx: ${t.message ?: t.javaClass.simpleName}",
                 t
             )
-        } finally {
-            runCatching { probe?.release() }
         }
 
-        // If onnx/tokens were nested, keep relative paths stored cleanly in ruleFstNames & onnxFileName
         val totalBytes = files.sumOf { it.length() }
-        return ModelProfile(
+        val profile = ModelProfile(
             id = modelId,
             displayName = displayName.ifBlank { onnxFile.nameWithoutExtension },
             sourceUrl = sourceUrl,
@@ -180,6 +216,20 @@ object TtsEngineManager {
             sizeBytes = totalBytes,
             installedAt = System.currentTimeMillis()
         )
+
+        if (keepLoaded) {
+            tts = instance
+            loadedModelId = profile.id
+            _state.value = EngineRuntimeState(
+                activeProfile = profile,
+                isLoaded = true,
+                lastError = null
+            )
+        } else {
+            runCatching { instance.release() }
+        }
+
+        return profile
     }
 
     fun parseSpeakerMap(profile: ModelProfile?): Map<Int, String> {
@@ -197,7 +247,11 @@ object TtsEngineManager {
             buildMap {
                 for ((name, value) in idMap) {
                     val id = value.jsonPrimitive.intOrNull ?: continue
-                    put(id, name)
+                    val cleanName = name.trim()
+                    // Skip raw numeric-only names like "0", "1" so UI displays localized "Giọng #0"
+                    if (cleanName.isNotEmpty() && cleanName.toIntOrNull() == null) {
+                        put(id, cleanName)
+                    }
                 }
             }
         }.getOrDefault(emptyMap())

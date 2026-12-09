@@ -45,13 +45,16 @@ class RepoUrlResolver(private val client: OkHttpClient) {
         val host = (uri.host ?: "").lowercase()
         val path = uri.path.orEmpty().trim('/')
 
-        // 1. Direct archive links (.tar.bz2, .tar.gz, .tgz, .zip)
+        // 1. Direct archive links (.tar.bz2, .tar.gz, .tgz, .tar.xz, .zip)
         if (isArchiveUrl(path)) {
             val fileName = path.substringAfterLast('/')
             val name = fileName
                 .removeSuffix(".tar.bz2")
+                .removeSuffix(".tbz2")
                 .removeSuffix(".tar.gz")
                 .removeSuffix(".tgz")
+                .removeSuffix(".tar.xz")
+                .removeSuffix(".txz")
                 .removeSuffix(".zip")
             return@withContext ResolvedModelPackage.DirectArchive(
                 url = trimmed,
@@ -70,8 +73,11 @@ class RepoUrlResolver(private val client: OkHttpClient) {
     private fun isArchiveUrl(path: String): Boolean {
         val lower = path.lowercase()
         return lower.endsWith(".tar.bz2") ||
+            lower.endsWith(".tbz2") ||
             lower.endsWith(".tar.gz") ||
             lower.endsWith(".tgz") ||
+            lower.endsWith(".tar.xz") ||
+            lower.endsWith(".txz") ||
             lower.endsWith(".zip")
     }
 
@@ -121,44 +127,40 @@ class RepoUrlResolver(private val client: OkHttpClient) {
             )
         }
 
-        // Otherwise collect required sherpa-onnx files
-        val tokensEntry = filtered.firstOrNull { it.path.endsWith("/tokens.txt") || it.path == "tokens.txt" }
         val onnxEntries = filtered.filter { it.path.endsWith(".onnx", ignoreCase = true) }
-
         if (onnxEntries.isEmpty()) {
             error("Không tìm thấy tệp mô hình *.onnx trong kho Hugging Face này")
         }
-        if (tokensEntry == null) {
-            error("Kho này chưa có tệp tokens.txt chuẩn sherpa-onnx (model Piper thô cần chuyển đổi bằng convert_piper_to_sherpa trước)")
+
+        val tokensEntry = filtered.firstOrNull { it.path.endsWith("/tokens.txt") || it.path == "tokens.txt" }
+        val piperJsonEntry = filtered.firstOrNull {
+            it.path.endsWith(".onnx.json", ignoreCase = true) ||
+                it.path == "config.json" ||
+                it.path.endsWith("/config.json")
         }
 
-        // Determine common base directory around tokens.txt
-        val tokensBase = tokensEntry.path.substringBeforeLast('/', "")
-        val scoped = if (tokensBase.isNotEmpty()) {
-            val inBase = filtered.filter { it.path.startsWith("$tokensBase/") }
+        if (tokensEntry == null && piperJsonEntry == null) {
+            error("Kho thiếu cả tokens.txt lẫn tệp cấu hình *.onnx.json để chuyển đổi")
+        }
+
+        // Determine common base directory around tokens.txt or the primary .onnx file
+        val anchorPath = tokensEntry?.path ?: onnxEntries.first().path
+        val baseDir = anchorPath.substringBeforeLast('/', "")
+        val scoped = if (baseDir.isNotEmpty()) {
+            val inBase = filtered.filter { it.path.startsWith("$baseDir/") }
             if (inBase.any { it.path.endsWith(".onnx", ignoreCase = true) }) inBase else filtered
         } else {
             filtered
         }
 
-        val needed = scoped.filter { entry ->
-            val p = entry.path.lowercase()
-            p.endsWith(".onnx") ||
-                p.endsWith(".onnx.json") ||
-                p.endsWith("/config.json") || p == "config.json" ||
-                p.endsWith("/tokens.txt") || p == "tokens.txt" ||
-                p.contains("espeak-ng-data/") ||
-                (p.substringAfterLast('/').startsWith("lexicon") && p.endsWith(".txt")) ||
-                p.endsWith(".fst")
-        }
-
-        if (needed.none { it.path.contains("espeak-ng-data/") || it.path.substringAfterLast('/').startsWith("lexicon") }) {
-            error("Kho thiếu thư mục espeak-ng-data/ hoặc tệp lexicon*.txt")
+        val needed = selectRequiredModelFiles(scoped)
+        if (needed.none { it.path.endsWith(".onnx", ignoreCase = true) }) {
+            error("Không tìm thấy tệp mô hình *.onnx hợp lệ")
         }
 
         val remoteFiles = needed.map { entry ->
-            val rel = if (tokensBase.isNotEmpty() && entry.path.startsWith("$tokensBase/")) {
-                entry.path.removePrefix("$tokensBase/")
+            val rel = if (baseDir.isNotEmpty() && entry.path.startsWith("$baseDir/")) {
+                entry.path.removePrefix("$baseDir/")
             } else {
                 entry.path
             }
@@ -173,6 +175,37 @@ class RepoUrlResolver(private val client: OkHttpClient) {
             files = remoteFiles,
             suggestedName = repo
         )
+    }
+
+    private fun selectRequiredModelFiles(entries: List<HfTreeEntry>): List<HfTreeEntry> {
+        val candidates = entries.filter { entry ->
+            val p = entry.path.lowercase()
+            p.endsWith(".onnx") ||
+                p.endsWith(".onnx.json") ||
+                p.endsWith("/config.json") || p == "config.json" ||
+                p.endsWith("/tokens.txt") || p == "tokens.txt" ||
+                p.contains("espeak-ng-data/") ||
+                (p.substringAfterLast('/').startsWith("lexicon") && p.endsWith(".txt")) ||
+                p.endsWith(".fst")
+        }
+
+        // If there are multiple .onnx files in a repo without clear single-model scope, avoid downloading duplicate checkpoints
+        val onnxFiles = candidates.filter { it.path.endsWith(".onnx", ignoreCase = true) }
+        if (onnxFiles.size <= 1) return candidates
+
+        val primaryOnnx = onnxFiles.firstOrNull { !it.path.lowercase().contains("fp16") && !it.path.lowercase().contains("int8") }
+            ?: onnxFiles.first()
+        val primaryJsonName = "${primaryOnnx.path}.json"
+
+        return candidates.filter { entry ->
+            if (entry.path.endsWith(".onnx", ignoreCase = true)) {
+                entry.path == primaryOnnx.path
+            } else if (entry.path.endsWith(".onnx.json", ignoreCase = true)) {
+                entry.path == primaryJsonName
+            } else {
+                true
+            }
+        }
     }
 
     private data class HfTreeEntry(val path: String, val size: Long)
@@ -236,7 +269,6 @@ class RepoUrlResolver(private val client: OkHttpClient) {
                 }
 
                 if (assets.isNotEmpty()) {
-                    // Prioritize Vietnamese TTS model assets if multiple exist
                     val picked = assets.firstOrNull {
                         val n = it["name"]?.jsonPrimitive?.content.orEmpty().lowercase()
                         n.contains("vi_vn") || n.contains("viet") || n.contains("piper")
@@ -276,20 +308,16 @@ class RepoUrlResolver(private val client: OkHttpClient) {
                 HfTreeEntry(p, sz)
             }
 
-            val needed = blobs.filter { entry ->
-                val p = entry.path.lowercase()
-                p.endsWith(".onnx") ||
-                    p.endsWith(".onnx.json") ||
-                    p.endsWith("/tokens.txt") || p == "tokens.txt" ||
-                    p.contains("espeak-ng-data/") ||
-                    (p.substringAfterLast('/').startsWith("lexicon") && p.endsWith(".txt")) ||
-                    p.endsWith(".fst")
+            val needed = selectRequiredModelFiles(blobs)
+            val hasOnnx = needed.any { it.path.endsWith(".onnx", ignoreCase = true) }
+            val hasTokensOrJson = needed.any {
+                it.path.endsWith("tokens.txt") ||
+                    it.path.endsWith(".onnx.json", ignoreCase = true) ||
+                    it.path.endsWith("config.json", ignoreCase = true)
             }
 
-            if (needed.none { it.path.endsWith(".onnx", ignoreCase = true) } ||
-                needed.none { it.path.endsWith("tokens.txt") }
-            ) {
-                error("Kho GitHub chưa có tệp *.onnx và tokens.txt hợp lệ. Hãy dán trực tiếp link tải .tar.bz2 trong GitHub Releases.")
+            if (!hasOnnx || !hasTokensOrJson) {
+                error("Kho GitHub chưa có tệp *.onnx và tokens.txt / *.onnx.json hợp lệ. Hãy dán trực tiếp link tải .tar.bz2 trong GitHub Releases.")
             }
 
             return ResolvedModelPackage.MultiFileList(

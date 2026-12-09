@@ -20,8 +20,8 @@ object PresetCatalog {
             description = "Giọng đọc tiếng Việt tự nhiên từ dự án Piper PGL v4 (tải trực tiếp từ Hugging Face).",
             downloadUrl = "https://huggingface.co/CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39",
             sourceBadge = "Hugging Face",
-            sizeHint = "~65 MB",
-            speakerHint = "1 giọng"
+            sizeHint = "~77 MB",
+            speakerHint = "5 giọng"
         ),
         PresetModelSource(
             id = "sherpa_vi_vais1000_medium",

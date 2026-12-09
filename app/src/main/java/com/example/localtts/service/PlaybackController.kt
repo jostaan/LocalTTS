@@ -52,7 +52,14 @@ object PlaybackController {
             putExtra(TtsPlaybackService.EXTRA_SPEED, speed)
             putExtra(TtsPlaybackService.EXTRA_MODEL_NAME, modelName)
         }
-        ContextCompat.startForegroundService(context, intent)
+        runCatching {
+            ContextCompat.startForegroundService(context, intent)
+        }.onFailure { err ->
+            _state.value = PlaybackState(
+                status = PlaybackStatus.IDLE,
+                errorMessage = err.message ?: "Không thể khởi động trình phát âm thanh"
+            )
+        }
     }
 
     fun pause(context: Context) {
@@ -80,6 +87,10 @@ object PlaybackController {
         val intent = Intent(context, TtsPlaybackService::class.java).apply {
             this.action = action
         }
-        context.startService(intent)
+        runCatching {
+            context.startService(intent)
+        }.onFailure {
+            _state.value = PlaybackState(status = PlaybackStatus.IDLE)
+        }
     }
 }

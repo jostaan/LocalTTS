@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -18,6 +19,7 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import com.example.localtts.MainActivity
 import com.example.localtts.R
@@ -28,9 +30,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class TtsPlaybackService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -39,7 +43,7 @@ class TtsPlaybackService : Service() {
     private lateinit var notificationManager: NotificationManager
 
     private var audioFocusRequest: AudioFocusRequest? = null
-    private var playbackJob: Job? = null
+    @Volatile private var playbackJob: Job? = null
 
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var sentences: List<String> = emptyList()
@@ -47,6 +51,7 @@ class TtsPlaybackService : Service() {
     @Volatile private var currentSpeed: Float = 1.0f
     @Volatile private var currentModelName: String = ""
 
+    private val playbackGeneration = AtomicLong(0L)
     private val currentIndex = AtomicInteger(0)
     private val isPaused = AtomicBoolean(false)
     private val interruptSentence = AtomicBoolean(false)
@@ -88,8 +93,7 @@ class TtsPlaybackService : Service() {
                 val speed = intent.getFloatExtra(EXTRA_SPEED, 1.0f)
                 val modelName = intent.getStringExtra(EXTRA_MODEL_NAME).orEmpty()
 
-                startForeground(
-                    NOTIFICATION_ID,
+                startForegroundSafe(
                     buildNotification(
                         isPlaying = true,
                         title = getString(R.string.notif_title_playing),
@@ -107,38 +111,49 @@ class TtsPlaybackService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun startForegroundSafe(notification: Notification) {
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+        }
+    }
+
     private fun beginPlayback(rawText: String, speakerId: Int, speed: Float, modelName: String) {
-        // Cancel any previous playback cleanly
+        val myGen = playbackGeneration.incrementAndGet()
+        val previousJob = playbackJob
+
         stopRequested.set(true)
         interruptSentence.set(true)
         synchronized(pauseLock) {
             isPaused.set(false)
             pauseLock.notifyAll()
         }
-        runCatching { activeTrack?.pause(); activeTrack?.flush() }
-        playbackJob?.cancel()
+        runCatching {
+            activeTrack?.pause()
+            activeTrack?.flush()
+        }
 
         val split = SmartSentenceSplitter.split(rawText)
         if (split.isEmpty()) {
-            PlaybackController.update {
-                PlaybackState(
-                    status = PlaybackStatus.IDLE,
-                    errorMessage = getString(R.string.error_empty_text)
-                )
+            serviceScope.launch {
+                runCatching { previousJob?.cancelAndJoin() }
+                if (playbackGeneration.get() == myGen) {
+                    PlaybackController.update {
+                        PlaybackState(
+                            status = PlaybackStatus.IDLE,
+                            errorMessage = getString(R.string.error_empty_text)
+                        )
+                    }
+                    stopForegroundCompat()
+                    stopSelf()
+                }
             }
-            stopForegroundCompat()
-            stopSelf()
             return
         }
-
-        sentences = split
-        currentSpeakerId = speakerId
-        currentSpeed = speed
-        currentModelName = modelName
-        currentIndex.set(0)
-        isPaused.set(false)
-        interruptSentence.set(false)
-        stopRequested.set(false)
 
         PlaybackController.update {
             PlaybackState(
@@ -152,99 +167,115 @@ class TtsPlaybackService : Service() {
         }
 
         playbackJob = serviceScope.launch {
-            runPlaybackLoop()
+            runCatching { previousJob?.cancelAndJoin() }
+            if (playbackGeneration.get() != myGen) return@launch
+
+            sentences = split
+            currentSpeakerId = speakerId
+            currentSpeed = speed
+            currentModelName = modelName
+            currentIndex.set(0)
+            isPaused.set(false)
+            interruptSentence.set(false)
+            stopRequested.set(false)
+
+            runPlaybackLoop(myGen)
         }
     }
 
-    private fun runPlaybackLoop() {
+    private fun runPlaybackLoop(myGen: Long) {
         val tts = TtsEngineManager.ensureLoaded(applicationContext)
         if (tts == null) {
-            PlaybackController.update {
-                PlaybackState(
-                    status = PlaybackStatus.IDLE,
-                    errorMessage = getString(R.string.error_no_model)
-                )
+            val diagnostic = TtsEngineManager.state.value.lastError
+            if (playbackGeneration.get() == myGen) {
+                PlaybackController.update {
+                    PlaybackState(
+                        status = PlaybackStatus.IDLE,
+                        errorMessage = diagnostic ?: getString(R.string.error_no_model)
+                    )
+                }
+                stopForegroundCompat()
+                stopSelf()
             }
-            stopForegroundCompat()
-            stopSelf()
             return
         }
 
-        if (!requestAudioFocus()) {
-            PlaybackController.update {
-                PlaybackState(
-                    status = PlaybackStatus.IDLE,
-                    errorMessage = "Không thể chiếm quyền phát âm thanh hệ thống"
-                )
-            }
-            stopForegroundCompat()
-            stopSelf()
-            return
-        }
+        // Best-effort audio focus; do not abort playback if system delays/denies focus
+        requestAudioFocus()
 
         val sr = tts.sampleRate().coerceAtLeast(8000)
         val minBuf = AudioTrack.getMinBufferSize(
             sr,
             AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT
+            AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBuf <= 0) {
-            PlaybackController.update {
-                PlaybackState(
-                    status = PlaybackStatus.IDLE,
-                    errorMessage = "Thiết bị không hỗ trợ tần số lấy mẫu $sr Hz"
-                )
-            }
             abandonAudioFocus()
-            stopForegroundCompat()
-            stopSelf()
+            if (playbackGeneration.get() == myGen) {
+                PlaybackController.update {
+                    PlaybackState(
+                        status = PlaybackStatus.IDLE,
+                        errorMessage = "Thiết bị không hỗ trợ tần số lấy mẫu $sr Hz"
+                    )
+                }
+                stopForegroundCompat()
+                stopSelf()
+            }
             return
         }
 
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(sr)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .build()
-            )
-            .setBufferSizeInBytes(minBuf * 4)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
-            runCatching { track.release() }
-            PlaybackController.update {
-                PlaybackState(
-                    status = PlaybackStatus.IDLE,
-                    errorMessage = "Không thể khởi tạo AudioTrack"
+        val bufferBytes = maxOf(minBuf * 4, sr * 2)
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
                 )
-            }
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sr)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (t: Throwable) {
+            null
+        }
+
+        if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track?.release() }
             abandonAudioFocus()
-            stopForegroundCompat()
-            stopSelf()
+            if (playbackGeneration.get() == myGen) {
+                PlaybackController.update {
+                    PlaybackState(
+                        status = PlaybackStatus.IDLE,
+                        errorMessage = "Không thể khởi tạo bộ phát âm thanh (AudioTrack)"
+                    )
+                }
+                stopForegroundCompat()
+                stopSelf()
+            }
             return
         }
 
         activeTrack = track
-        track.play()
+        runCatching { track.play() }
         val safeSid = currentSpeakerId.coerceIn(0, (tts.numSpeakers() - 1).coerceAtLeast(0))
+        var loopError: String? = null
 
         try {
-            while (!stopRequested.get()) {
+            while (!stopRequested.get() && playbackGeneration.get() == myGen) {
                 synchronized(pauseLock) {
-                    while (isPaused.get() && !stopRequested.get()) {
+                    while (isPaused.get() && !stopRequested.get() && playbackGeneration.get() == myGen) {
                         pauseLock.wait()
                     }
                 }
-                if (stopRequested.get()) break
+                if (stopRequested.get() || playbackGeneration.get() != myGen) break
 
                 val idx = currentIndex.get()
                 val list = sentences
@@ -272,25 +303,48 @@ class TtsPlaybackService : Service() {
 
                 synchronized(TtsEngineManager.lock) {
                     tts.generateWithCallback(sentence, safeSid, currentSpeed) { samples ->
-                        if (stopRequested.get() || interruptSentence.get() || isPaused.get()) {
+                        if (stopRequested.get() || interruptSentence.get() || isPaused.get() || playbackGeneration.get() != myGen) {
                             0
                         } else {
-                            val written = track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-                            if (written < 0) 0 else 1
+                            val pcm16 = ShortArray(samples.size) { i ->
+                                (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                            }
+                            var offset = 0
+                            var continueGen = 1
+                            while (offset < pcm16.size) {
+                                if (stopRequested.get() || interruptSentence.get() || isPaused.get() || playbackGeneration.get() != myGen) {
+                                    continueGen = 0
+                                    break
+                                }
+                                val written = track.write(
+                                    pcm16,
+                                    offset,
+                                    pcm16.size - offset,
+                                    AudioTrack.WRITE_BLOCKING
+                                )
+                                if (written <= 0) {
+                                    continueGen = 0
+                                    break
+                                }
+                                offset += written
+                            }
+                            continueGen
                         }
                     }
                 }
 
-                // If paused or skipped mid-sentence, wait or re-run updated index without advancing
-                if (stopRequested.get()) break
+                if (stopRequested.get() || playbackGeneration.get() != myGen) break
                 if (isPaused.get()) continue
                 if (interruptSentence.get()) continue
 
                 if (!currentIndex.compareAndSet(idx, idx + 1)) {
-                    // Index was changed externally by next/prev
                     continue
                 }
                 if (idx + 1 >= list.size) break
+            }
+        } catch (t: Throwable) {
+            if (t !is kotlinx.coroutines.CancellationException && !stopRequested.get()) {
+                loopError = t.message ?: "Lỗi tổng hợp giọng nói"
             }
         } finally {
             runCatching {
@@ -302,12 +356,21 @@ class TtsPlaybackService : Service() {
                 }
                 track.release()
             }
-            activeTrack = null
+            if (activeTrack === track) {
+                activeTrack = null
+            }
             abandonAudioFocus()
-            PlaybackController.update { PlaybackState(status = PlaybackStatus.IDLE) }
-            updateSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
-            stopForegroundCompat()
-            stopSelf()
+            if (playbackGeneration.get() == myGen) {
+                PlaybackController.update {
+                    PlaybackState(
+                        status = PlaybackStatus.IDLE,
+                        errorMessage = loopError
+                    )
+                }
+                updateSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
+                stopForegroundCompat()
+                stopSelf()
+            }
         }
     }
 
@@ -372,6 +435,13 @@ class TtsPlaybackService : Service() {
             activeTrack?.pause()
             activeTrack?.flush()
         }
+        // If playback hasn't entered the loop yet, reset immediately
+        if (playbackJob == null || playbackJob?.isActive != true) {
+            PlaybackController.update { PlaybackState(status = PlaybackStatus.IDLE) }
+            updateSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
+            stopForegroundCompat()
+            stopSelf()
+        }
     }
 
     private fun updateMediaSessionAndNotification(
@@ -387,17 +457,19 @@ class TtsPlaybackService : Service() {
             sentence
         }
 
-        mediaSession.setMetadata(
-            MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentModelName.ifBlank { getString(R.string.app_name) })
-                .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, sentence)
-                .build()
-        )
-        updateSessionPlaybackState(
-            if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
-        )
-        notificationManager.notify(NOTIFICATION_ID, buildNotification(isPlaying, title, subtitle))
+        runCatching {
+            mediaSession.setMetadata(
+                MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentModelName.ifBlank { getString(R.string.app_name) })
+                    .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, sentence)
+                    .build()
+            )
+            updateSessionPlaybackState(
+                if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+            )
+            notificationManager.notify(NOTIFICATION_ID, buildNotification(isPlaying, title, subtitle))
+        }
     }
 
     private fun updateSessionPlaybackState(state: Int) {
@@ -407,12 +479,14 @@ class TtsPlaybackService : Service() {
             PlaybackStateCompat.ACTION_STOP or
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
-        mediaSession.setPlaybackState(
-            PlaybackStateCompat.Builder()
-                .setActions(actions)
-                .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, currentSpeed)
-                .build()
-        )
+        runCatching {
+            mediaSession.setPlaybackState(
+                PlaybackStateCompat.Builder()
+                    .setActions(actions)
+                    .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, currentSpeed)
+                    .build()
+            )
+        }
     }
 
     private fun buildNotification(isPlaying: Boolean, title: String, content: String): Notification {
@@ -428,21 +502,21 @@ class TtsPlaybackService : Service() {
         val nextPending = servicePendingIntent(ACTION_NEXT, 3)
         val stopPending = servicePendingIntent(ACTION_STOP, 4)
 
-        val playPauseIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val playPauseIcon = if (isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
         val playPauseTitle = getString(if (isPlaying) R.string.notif_action_pause else R.string.notif_action_play)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_tts)
             .setContentTitle(title)
             .setContentText(content)
             .setContentIntent(openAppIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(isPlaying)
             .setSilent(true)
-            .addAction(android.R.drawable.ic_media_previous, getString(R.string.notif_action_prev), prevPending)
+            .addAction(R.drawable.ic_notif_prev, getString(R.string.notif_action_prev), prevPending)
             .addAction(playPauseIcon, playPauseTitle, playPausePending)
-            .addAction(android.R.drawable.ic_media_next, getString(R.string.notif_action_next), nextPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.notif_action_stop), stopPending)
+            .addAction(R.drawable.ic_notif_next, getString(R.string.notif_action_next), nextPending)
+            .addAction(R.drawable.ic_notif_stop, getString(R.string.notif_action_stop), stopPending)
             .setStyle(
                 MediaStyle()
                     .setMediaSession(mediaSession.sessionToken)
@@ -475,50 +549,60 @@ class TtsPlaybackService : Service() {
     }
 
     private fun requestAudioFocus(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener(focusListener)
-                .build()
-            audioFocusRequest = req
-            audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                focusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-            ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(focusListener)
+                    .build()
+                audioFocusRequest = req
+                audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    focusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        }.getOrDefault(false)
     }
 
     private fun abandonAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(focusListener)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(focusListener)
+            }
         }
     }
 
     private fun stopForegroundCompat() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
     }
 
     override fun onDestroy() {
-        stopAllAndShutdown()
-        mediaSession.release()
+        stopRequested.set(true)
+        interruptSentence.set(true)
+        synchronized(pauseLock) {
+            isPaused.set(false)
+            pauseLock.notifyAll()
+        }
+        runCatching {
+            activeTrack?.pause()
+            activeTrack?.flush()
+        }
+        runCatching { mediaSession.release() }
         serviceScope.cancel()
         super.onDestroy()
     }

@@ -1,0 +1,21 @@
+# Gradle & Android build artifacts
+.gradle/
+.kotlin/
+build/
+app/build/
+.build-outputs/
+captures/
+*.apk
+*.ap_
+*.aab
+
+# Local environment / IDE / OS
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Generated keystore & downloaded AAR binary (fetched/cached by CI)
+debug.keystore
+app/libs/*.aar

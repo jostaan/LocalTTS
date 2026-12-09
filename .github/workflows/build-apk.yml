@@ -5,87 +5,169 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Loại APK cần build"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - debug
+          - release
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
-  SHERPA_VERSION: "1.12.14"   # đổi nếu muốn dùng bản sherpa-onnx khác
+  SHERPA_VERSION: "1.12.14"
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-      - name: Phiên bản workflow và cấu trúc repo
-        run: |
-          echo "workflow v7"
-          echo "ANDROID_HOME=${ANDROID_HOME:-<chưa đặt>}"
-          find . -maxdepth 3 -not -path './.git/*' -not -path './.git' | sort | head -n 80
-
-      # Giải nén mọi file .zip ở gốc repo (vd. LocalTts.zip) trước khi build
-      - name: Giải nén file .zip
+      - name: Giải nén file .zip nếu cần (tương thích repo cũ)
         shell: bash
         run: |
-          shopt -s nullglob
-          zips=(./*.zip)
-          if [ ${#zips[@]} -eq 0 ]; then
-            echo "Không có file .zip ở gốc repo, bỏ qua."
-          else
-            for z in "${zips[@]}"; do
+          if [ ! -f "settings.gradle.kts" ] && [ ! -f "settings.gradle" ]; then
+            shopt -s nullglob
+            for z in ./*.zip; do
               echo "Giải nén $z"
               unzip -qo "$z"
             done
           fi
-          find . -maxdepth 3 -not -path './.git/*' -not -path './.git' | sort | head -n 60
 
-      # Tìm thư mục chứa settings.gradle(.kts); ưu tiên vị trí nông nhất (gốc repo trước, thư mục con sau)
       - name: Xác định thư mục dự án Gradle
+        shell: bash
         run: |
           f=$(find . -maxdepth 3 -name 'settings.gradle*' -not -path './.git/*' -printf '%d %p\n' | sort -n | head -n 1 | cut -d' ' -f2-)
           if [ -z "$f" ]; then
-            echo "::error::Không tìm thấy settings.gradle.kts (kể cả sau khi giải nén .zip)."
+            echo "::error::Không tìm thấy settings.gradle.kts."
             exit 1
           fi
           dir=$(dirname "$f")
           echo "Thư mục dự án: $dir"
           echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v5
+      - name: Thiết lập Java 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "21"
+
+      - name: Chuẩn bị Android SDK & NDK (nếu thiếu)
+        shell: bash
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+            echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          fi
+
+      - name: Chuẩn bị debug.keystore
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            if [ -f "debug.keystore.base64" ]; then
+              echo "Giải mã debug.keystore từ debug.keystore.base64"
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              echo "Tạo debug.keystore mới bằng keytool"
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
 
       - name: Cache sherpa-onnx AAR
         id: aar-cache
         uses: actions/cache@v4
         with:
           path: ${{ env.PROJECT_DIR }}/app/libs/sherpa-onnx-${{ env.SHERPA_VERSION }}.aar
-          key: sherpa-aar-${{ env.SHERPA_VERSION }}
+          key: sherpa-aar-${{ env.SHERPA_VERSION }}-v2
 
-      - name: Tải sherpa-onnx AAR (Hugging Face chính thức của k2-fsa)
+      - name: Tải sherpa-onnx AAR
         if: steps.aar-cache.outputs.cache-hit != 'true'
         working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
           mkdir -p app/libs
-          curl -fL --retry 3 -o "app/libs/sherpa-onnx-${SHERPA_VERSION}.aar" \
-            "https://huggingface.co/csukuangfj/sherpa-onnx-libs/resolve/main/android/aar/sherpa-onnx-${SHERPA_VERSION}.aar"
+          AAR_PATH="app/libs/sherpa-onnx-${SHERPA_VERSION}.aar"
+          GH_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_VERSION}/sherpa-onnx-${SHERPA_VERSION}.aar"
+          HF_URL="https://huggingface.co/csukuangfj/sherpa-onnx-libs/resolve/main/android/aar/sherpa-onnx-${SHERPA_VERSION}.aar"
+          if ! curl -fL --retry 3 --connect-timeout 20 -o "$AAR_PATH" "$GH_URL"; then
+            echo "Fallback sang Hugging Face..."
+            curl -fL --retry 3 --connect-timeout 20 -o "$AAR_PATH" "$HF_URL"
+          fi
 
-      - name: Kiểm tra AAR
+      - name: Kiểm tra toàn vẹn AAR
         working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
           ls -lh app/libs
           unzip -tq "app/libs/sherpa-onnx-${SHERPA_VERSION}.aar"
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.7"
+      - name: Thiết lập Gradle Wrapper
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Build debug APK
+      - name: Biên dịch APK
         working-directory: ${{ env.PROJECT_DIR }}
-        # Không dùng --stacktrace để log ngắn; lỗi thật nằm ở dòng "What went wrong" bên dưới
-        run: gradle :app:assembleDebug --console=plain
+        shell: bash
+        run: |
+          chmod +x gradlew
+          MODE="${{ github.event.inputs.build_type || 'both' }}"
+          TASKS=""
+          case "$MODE" in
+            debug)
+              TASKS=":app:assembleDebug"
+              ;;
+            release)
+              TASKS=":app:assembleRelease"
+              ;;
+            *)
+              TASKS=":app:assembleDebug :app:assembleRelease"
+              ;;
+          esac
+          echo "Chạy Gradle tasks: $TASKS"
+          ./gradlew $TASKS --no-daemon --console=plain
 
-      - uses: actions/upload-artifact@v4
+      - name: Thống kê kích thước APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          {
+            echo "## Kết quả Build APK (LocalTTS)"
+            echo ""
+            for apk in app/build/outputs/apk/*/*.apk; do
+              if [ -f "$apk" ]; then
+                SIZE=$(du -h "$apk" | cut -f1)
+                echo "- \`$apk\`: **$SIZE**"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tải lên Debug APK
+        if: (github.event.inputs.build_type || 'both') != 'release'
+        uses: actions/upload-artifact@v4
         with:
-          name: LocalTts-debug-apk
+          name: LocalTTS-debug-apk
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Tải lên Release APK (R8 tối ưu dung lượng)
+        if: (github.event.inputs.build_type || 'both') != 'debug'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalTTS-release-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
           if-no-files-found: error

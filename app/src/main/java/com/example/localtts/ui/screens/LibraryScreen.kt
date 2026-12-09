@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -59,7 +60,7 @@ fun LibraryScreen(
     onClearUnpinned: () -> Unit,
     onApplyQuickPhrase: (QuickPhrase, Boolean) -> Unit
 ) {
-    val dateFmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+    val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
     Column(
         modifier = Modifier
