@@ -17,7 +17,7 @@ jobs:
 
       - name: Phiên bản workflow và cấu trúc repo
         run: |
-          echo "workflow v6"
+          echo "workflow v7"
           echo "ANDROID_HOME=${ANDROID_HOME:-<chưa đặt>}"
           find . -maxdepth 3 -not -path './.git/*' -not -path './.git' | sort | head -n 80
 
@@ -78,7 +78,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-          build-root-directory: ${{ env.PROJECT_DIR }}
 
       - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
