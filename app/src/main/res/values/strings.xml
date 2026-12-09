@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalTTS</string>
+    <string name="tts_service_label">TTS Tiếng Việt Offline</string>
+    <string name="process_text_label">Đọc với LocalTTS</string>
+    <string name="screen_subtitle">Studio tổng hợp giọng nói ngoại tuyến</string>
+
+    <!-- Navigation -->
+    <string name="nav_studio">Đọc</string>
+    <string name="nav_voices">Giọng &amp; Model</string>
+    <string name="nav_library">Lịch sử</string>
+
+    <!-- System Engine & Status -->
+    <string name="system_tts_default_ok">TTS mặc định hệ thống</string>
+    <string name="system_tts_not_default">Chưa đặt làm TTS mặc định</string>
+    <string name="action_open_tts_settings">Cài đặt TTS hệ thống</string>
+    <string name="status_loading">Đang kiểm tra mô hình…</string>
+    <string name="status_loaded">Đã sẵn sàng</string>
+    <string name="status_empty">Chưa có mô hình giọng nói</string>
+    <string name="status_error">Lỗi nạp mô hình: %1$s</string>
+    <string name="status_active_speaker">Giọng #%1$d</string>
+    <string name="status_sample_rate">%1$d Hz</string>
+    <string name="status_model_speakers">%1$d giọng</string>
+
+    <!-- Studio Screen -->
+    <string name="studio_editor_title">Văn bản cần đọc</string>
+    <string name="preview_text_hint">Nhập hoặc dán văn bản tiếng Việt để đọc ngoại tuyến…</string>
+    <string name="preview_default_text">Xin chào, đây là LocalTTS Studio — giọng đọc tiếng Việt chạy hoàn toàn ngoại tuyến ngay trên thiết bị của bạn.</string>
+    <string name="studio_char_count">%1$d ký tự • %2$d câu</string>
+    <string name="action_paste_text">Dán</string>
+    <string name="action_clear_text">Xóa</string>
+    <string name="action_quick_phrases">Mẫu câu</string>
+
+    <string name="speed_section_title">Tốc độ đọc</string>
+    <string name="speed_min_label">0.5x</string>
+    <string name="speed_mid_label">1.0x</string>
+    <string name="speed_max_label">2.0x</string>
+
+    <string name="playback_sentence_progress">Đang đọc câu %1$d / %2$d</string>
+    <string name="playback_paused_label">Đã tạm dừng ở câu %1$d / %2$d</string>
+    <string name="action_speak">Đọc ngay</string>
+    <string name="action_pause">Tạm dừng</string>
+    <string name="action_resume">Tiếp tục</string>
+    <string name="action_stop">Dừng</string>
+    <string name="action_export_wav">Xuất WAV</string>
+    <string name="export_in_progress">Đang tạo file WAV (%1$d/%2$d)…</string>
+    <string name="export_share_option">Chia sẻ file WAV</string>
+    <string name="export_save_option">Lưu file WAV vào máy</string>
+    <string name="export_success_saved">Đã lưu file âm thanh WAV thành công</string>
+    <string name="export_share_chooser_title">Chia sẻ bản ghi âm LocalTTS</string>
+
+    <!-- Voices & Models Screen -->
+    <string name="voices_speaker_section">Chọn giọng nói trong gói model</string>
+    <string name="voices_speaker_default_name">Giọng #%1$d</string>
+    <string name="voices_speaker_test">Thử giọng</string>
+    <string name="voices_speaker_sample_text">Xin chào, tôi là giọng đọc số %1$d của LocalTTS.</string>
+    <string name="voices_installed_section">Gói model đã cài trên máy (%1$d)</string>
+    <string name="voices_no_model_title">Chưa có gói giọng nói nào</string>
+    <string name="voices_no_model_desc">Hãy tải một gói gợi ý bên dưới, dán link từ Hugging Face / GitHub, hoặc chọn thư mục có sẵn trên máy.</string>
+    <string name="voices_active_badge">Đang dùng</string>
+    <string name="action_activate_model">Sử dụng</string>
+    <string name="action_delete_model">Xóa</string>
+
+    <string name="voices_add_section">Thêm model mới</string>
+    <string name="voices_url_label">Link Hugging Face hoặc GitHub</string>
+    <string name="voices_url_hint">Dán link repo huggingface.co/… hoặc link release github.com/…</string>
+    <string name="action_download_from_url">Tải &amp; Cài đặt</string>
+    <string name="action_cancel_download">Hủy tải</string>
+    <string name="voices_presets_section">Gợi ý model tối ưu cho di động</string>
+    <string name="voices_local_import_section">Hoặc nhập trực tiếp từ bộ nhớ máy</string>
+    <string name="action_pick_model_folder">Chọn thư mục (SAF)</string>
+    <string name="action_pick_model_archive">Chọn file nén (.tar.bz2 / .zip)</string>
+
+    <string name="download_resolving">Đang phân tích liên kết kho model…</string>
+    <string name="download_progress">Đang tải xuống (%1$d%%)…</string>
+    <string name="download_progress_bytes">Đang tải %1$s…</string>
+    <string name="download_extracting">Đang giải nén gói model…</string>
+    <string name="download_validating">Đang kiểm tra và nạp thử model…</string>
+    <string name="download_success">Đã cài đặt thành công: %1$s</string>
+
+    <!-- Library & History Screen -->
+    <string name="library_search_hint">Tìm kiếm trong lịch sử đọc…</string>
+    <string name="library_filter_all">Tất cả</string>
+    <string name="library_filter_pinned">Đã ghim</string>
+    <string name="library_history_title">Lịch sử đã đọc</string>
+    <string name="library_empty_history">Chưa có lịch sử đọc. Các đoạn văn bản bạn phát sẽ được lưu tại đây để nghe lại nhanh.</string>
+    <string name="library_presets_title">Mẫu câu kiểm tra nhanh</string>
+    <string name="action_clear_history">Xóa lịch sử chưa ghim</string>
+    <string name="action_load_into_studio">Nạp vào Studio</string>
+
+    <!-- Media Notification -->
+    <string name="notif_channel_name">Phát giọng đọc LocalTTS</string>
+    <string name="notif_channel_desc">Điều khiển phát văn bản thành giọng nói ở chế độ nền</string>
+    <string name="notif_title_playing">LocalTTS đang đọc</string>
+    <string name="notif_title_paused">LocalTTS đang tạm dừng</string>
+    <string name="notif_action_prev">Câu trước</string>
+    <string name="notif_action_pause">Tạm dừng</string>
+    <string name="notif_action_play">Tiếp tục</string>
+    <string name="notif_action_next">Câu sau</string>
+    <string name="notif_action_stop">Dừng</string>
+
+    <!-- Errors & Toasts -->
+    <string name="error_no_model">Vui lòng tải hoặc chọn một model giọng nói trước</string>
+    <string name="error_empty_text">Vui lòng nhập văn bản cần đọc</string>
+    <string name="error_cannot_open_settings">Không mở được cài đặt TTS hệ thống</string>
+    <string name="message_shared_text_loaded">Đã nhận văn bản từ ứng dụng khác</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_status_icon">Biểu tượng trạng thái mô hình</string>
+    <string name="cd_pick_folder_icon">Chọn thư mục model</string>
+    <string name="cd_speed_icon">Tốc độ đọc</string>
+    <string name="cd_speak_icon">Phát âm thanh</string>
+    <string name="cd_stop_icon">Dừng phát</string>
+    <string name="cd_settings_icon">Cài đặt TTS hệ thống</string>
+    <string name="cd_clear_text_icon">Xóa văn bản</string>
+    <string name="cd_pin_item">Ghim mục lịch sử</string>
+    <string name="cd_delete_item">Xóa mục</string>
+</resources>

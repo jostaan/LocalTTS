@@ -1,0 +1,8 @@
+{
+  "name": "LocalTTS",
+  "description": "Offline Vietnamese Text-to-Speech engine powered by sherpa-onnx VITS and Piper models.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
